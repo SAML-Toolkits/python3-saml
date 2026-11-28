@@ -10,6 +10,7 @@ from os.path import dirname, join, exists
 from lxml.etree import XMLSyntaxError
 import socket
 import ssl
+import sys
 import threading
 import time
 from unittest.mock import patch
@@ -148,6 +149,40 @@ class OneLogin_Saml2_IdPMetadataParser_Test(unittest.TestCase):
         error = exc.exception
         self.assertTrue(error.code == 302)
 
+    def testGetMetadataFollowRedirects(self):
+        """
+        Tests the get_metadata method of the OneLogin_Saml2_IdPMetadataParser
+        Case: Redirections are followed by default, and are not followed
+              when follow_redirects is False
+        """
+        metadata = self.file_contents(join(self.data_path, "metadata", "idp_metadata.xml")).encode("utf-8")
+        redirect_codes = (301, 302, 303, 307, 308)
+        # urllib follows the 308 redirections since Python 3.11
+        followed_codes = redirect_codes if sys.version_info >= (3, 11) else redirect_codes[:-1]
+
+        with LocalMetadataServer(metadata) as server:
+            for code in followed_codes:
+                del server.requests[:]
+                data = OneLogin_Saml2_IdPMetadataParser.get_metadata("%s/redirect/%d" % (server.url, code))
+                self.assertEqual(metadata, data)
+                self.assertEqual(["/redirect/%d" % code, "/metadata"], server.requested_paths)
+
+            for code in redirect_codes:
+                del server.requests[:]
+                with self.assertRaises(HTTPError) as context:
+                    OneLogin_Saml2_IdPMetadataParser.get_metadata("%s/redirect/%d" % (server.url, code), follow_redirects=False)
+                self.assertEqual(code, context.exception.code)
+                # The target of the redirection is never requested
+                self.assertEqual(["/redirect/%d" % code], server.requested_paths)
+
+            # Without a redirection the metadata is retrieved, and the headers are sent, in both cases
+            for follow_redirects in (True, False):
+                del server.requests[:]
+                data = OneLogin_Saml2_IdPMetadataParser.get_metadata(server.url + "/metadata", headers={"User-Agent": "python3-saml-test"}, follow_redirects=follow_redirects)
+                self.assertEqual(metadata, data)
+                self.assertEqual(["/metadata"], server.requested_paths)
+                self.assertEqual("python3-saml-test", server.requests[0][1].get("User-Agent"))
+
     def testGetMetadataTimeout(self):
         """
         Tests the get_metadata method of the OneLogin_Saml2_IdPMetadataParser
@@ -163,6 +198,52 @@ class OneLogin_Saml2_IdPMetadataParser_Test(unittest.TestCase):
                 with self.assertRaises((socket.timeout, URLError)):
                     OneLogin_Saml2_IdPMetadataParser.get_metadata(server.url + "/slow", timeout=0.5, follow_redirects=follow_redirects)
                 self.assertLess(time.time() - start, 5)
+
+    def testGetMetadataValidateCert(self):
+        """
+        Tests the get_metadata method of the OneLogin_Saml2_IdPMetadataParser
+        Case: The certificate of a https url is validated, following
+              redirections or not, unless validate_cert is False
+        """
+        metadata = self.file_contents(join(self.data_path, "metadata", "idp_metadata.xml")).encode("utf-8")
+        # Self-signed certificate, valid for 127.0.0.1 and localhost
+        server_cert = join(self.data_path, "misc", "localhost.crt")
+        server_key = join(self.data_path, "misc", "localhost.key")
+        other_cert = join(self.data_path, "customPath", "certs", "sp.crt")
+
+        with LocalMetadataServer(metadata, certfile=server_cert, keyfile=server_key) as server:
+            url = server.url + "/metadata"
+            for follow_redirects in (True, False):
+                # The certificate is not trusted by default
+                del server.requests[:]
+                with self.assertRaises(URLError):
+                    OneLogin_Saml2_IdPMetadataParser.get_metadata(url, follow_redirects=follow_redirects)
+                self.assertEqual([], server.requested_paths)
+
+                # Nor when another certificate is the trusted one
+                with self.assertRaises(URLError):
+                    OneLogin_Saml2_IdPMetadataParser.get_metadata(url, cafile=other_cert, follow_redirects=follow_redirects)
+                self.assertEqual([], server.requested_paths)
+
+                # It is trusted when provided as cafile
+                self.assertEqual(metadata, OneLogin_Saml2_IdPMetadataParser.get_metadata(url, cafile=server_cert, follow_redirects=follow_redirects))
+
+                # And it is not validated if validate_cert is False
+                self.assertEqual(metadata, OneLogin_Saml2_IdPMetadataParser.get_metadata(url, validate_cert=False, follow_redirects=follow_redirects))
+
+                with self.assertRaisesRegex(ValueError, "contradictory"):
+                    OneLogin_Saml2_IdPMetadataParser.get_metadata(url, validate_cert=False, cafile=server_cert, follow_redirects=follow_redirects)
+
+            # Redirections of a https url
+            del server.requests[:]
+            self.assertEqual(metadata, OneLogin_Saml2_IdPMetadataParser.get_metadata(server.url + "/redirect/302", cafile=server_cert))
+            self.assertEqual(["/redirect/302", "/metadata"], server.requested_paths)
+
+            del server.requests[:]
+            with self.assertRaises(HTTPError) as context:
+                OneLogin_Saml2_IdPMetadataParser.get_metadata(server.url + "/redirect/302", cafile=server_cert, follow_redirects=False)
+            self.assertEqual(302, context.exception.code)
+            self.assertEqual(["/redirect/302"], server.requested_paths)
 
     def testParseRemote(self):
         """
@@ -204,6 +285,27 @@ class OneLogin_Saml2_IdPMetadataParser_Test(unittest.TestCase):
         self.assertEqual(data["idp"]["entityId"], "https://idp.testshib.org/idp/shibboleth")
         self.assertIsNotNone(data["idp"]["singleSignOnService"]["url"])
         self.assertIsNotNone(data["idp"]["x509cert"])
+
+    def testParseRemoteFollowRedirects(self):
+        """
+        Tests the parse_remote method of the OneLogin_Saml2_IdPMetadataParser
+        Case: follow_redirects is applied when the metadata is retrieved
+        """
+        metadata = self.file_contents(join(self.data_path, "metadata", "idp_metadata.xml")).encode("utf-8")
+        expected = OneLogin_Saml2_IdPMetadataParser.parse(metadata)
+        self.assertEqual("https://app.onelogin.com/saml/metadata/383123", expected["idp"]["entityId"])
+
+        with LocalMetadataServer(metadata) as server:
+            self.assertEqual(expected, OneLogin_Saml2_IdPMetadataParser.parse_remote(server.url + "/redirect/302"))
+            self.assertEqual(["/redirect/302", "/metadata"], server.requested_paths)
+
+            del server.requests[:]
+            with self.assertRaises(HTTPError) as context:
+                OneLogin_Saml2_IdPMetadataParser.parse_remote(server.url + "/redirect/302", follow_redirects=False)
+            self.assertEqual(302, context.exception.code)
+            self.assertEqual(["/redirect/302"], server.requested_paths)
+
+            self.assertEqual(expected, OneLogin_Saml2_IdPMetadataParser.parse_remote(server.url + "/metadata", follow_redirects=False))
 
     def testParseRemoteTimeout(self):
         """

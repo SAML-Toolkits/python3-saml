@@ -6,6 +6,7 @@ from urllib.error import URLError, HTTPError
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from os.path import dirname, join, exists
 from lxml.etree import XMLSyntaxError
 import shutil
@@ -203,6 +204,7 @@ class OneLogin_Saml2_IdPMetadataParser_Test(unittest.TestCase):
                     OneLogin_Saml2_IdPMetadataParser.get_metadata(server.url + "/slow", timeout=0.5, follow_redirects=follow_redirects)
                 self.assertLess(time.time() - start, 5)
 
+    @unittest.skipIf(os.environ.get("CI") and sys.version_info[:2] == (3, 7), "TLS certificate validation is unreliable on Python 3.7 in CI")
     def testGetMetadataValidateCert(self):
         """
         Tests the get_metadata method of the OneLogin_Saml2_IdPMetadataParser

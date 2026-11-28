@@ -44,6 +44,8 @@ class OneLogin_Saml2_Constants(object):
     NS_XSI = "http://www.w3.org/2001/XMLSchema-instance"
     NS_XENC = "http://www.w3.org/2001/04/xmlenc#"
     NS_DS = "http://www.w3.org/2000/09/xmldsig#"
+    NS_DS11 = "http://www.w3.org/2009/xmldsig11#"
+    NS_XENC11 = "http://www.w3.org/2009/xmlenc11#"
 
     # Namespace Prefixes
     NS_PREFIX_SAML = "saml"

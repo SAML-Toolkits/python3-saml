@@ -693,12 +693,61 @@ class OneLogin_Saml2_Utils(object):
         elif isinstance(encrypted_data, OneLogin_Saml2_XML._text_class):
             encrypted_data = OneLogin_Saml2_XML._parse_etree(encrypted_data)
 
+        OneLogin_Saml2_Utils._check_encrypted_data(encrypted_data)
+
         xmlsec.enable_debug_trace(debug)
         manager = xmlsec.KeysManager()
 
         manager.add_key(xmlsec.Key.from_memory(key, xmlsec.KeyFormat.PEM, None))
         enc_ctx = xmlsec.EncryptionContext(manager)
         return enc_ctx.decrypt(encrypted_data)
+
+    @staticmethod
+    def _check_encrypted_data(encrypted_data):
+        """
+        Rejects, before the decryption, the constructs that make libxmlsec1
+        load or transform content chosen by the sender of the message, or
+        spend an amount of work chosen by the sender:
+
+         - xenc:CipherReference: the encrypted value is read from a URI (a
+           local file or a remote resource included, before libxmlsec1
+           1.3.13) and passed through the transforms it declares, XSLT
+           included.
+         - ds:RetrievalMethod and dsig11:KeyInfoReference with transforms,
+           or whose URI is not a same-document reference: same behavior, to
+           retrieve the key.
+         - xenc11:DerivedKey: the key is derived from a password, with a
+           number of iterations (PBKDF2) that libxmlsec1 does not limit
+           before 1.3.13.
+
+        SAML carries the encrypted value in a xenc:CipherValue and the key in
+        a xenc:EncryptedKey, and python-xmlsec offers no way to restrict what
+        the encryption context accepts, so the whole document that contains
+        the element is checked: a RetrievalMethod may point to any other
+        element of it.
+
+        :param encrypted_data: The encrypted data.
+        :type: lxml.etree.Element
+
+        :raises: OneLogin_Saml2_ValidationError if an unsupported construct is found
+        """
+        nsmap = {"ds": OneLogin_Saml2_Constants.NS_DS, "dsig11": OneLogin_Saml2_Constants.NS_DS11, "xenc": OneLogin_Saml2_Constants.NS_XENC, "xenc11": OneLogin_Saml2_Constants.NS_XENC11}
+
+        if encrypted_data.xpath("//xenc:CipherReference", namespaces=nsmap):
+            raise OneLogin_Saml2_ValidationError("Unsupported CipherReference found, the encrypted value must be in a CipherValue", OneLogin_Saml2_ValidationError.UNSUPPORTED_CIPHER_REFERENCE)
+
+        if encrypted_data.xpath("//xenc11:DerivedKey", namespaces=nsmap):
+            raise OneLogin_Saml2_ValidationError("Unsupported DerivedKey found", OneLogin_Saml2_ValidationError.UNSUPPORTED_DERIVED_KEY)
+
+        for key_reference in encrypted_data.xpath("//ds:RetrievalMethod | //dsig11:KeyInfoReference", namespaces=nsmap):
+            uri = key_reference.get("URI")
+            has_transforms = len(key_reference.xpath("./ds:Transforms", namespaces=nsmap)) > 0
+            if has_transforms or not uri or not OneLogin_Saml2_Utils._is_same_document_uri(uri):
+                if key_reference.tag == "{%s}RetrievalMethod" % OneLogin_Saml2_Constants.NS_DS:
+                    message = "Unsupported Retrieval Method found"
+                else:
+                    message = "Unsupported KeyInfoReference found"
+                raise OneLogin_Saml2_ValidationError(message, OneLogin_Saml2_ValidationError.UNSUPPORTED_RETRIEVAL_METHOD)
 
     @staticmethod
     def add_sign(xml, key, cert, debug=False, sign_algorithm=OneLogin_Saml2_Constants.RSA_SHA256, digest_algorithm=OneLogin_Saml2_Constants.SHA256):

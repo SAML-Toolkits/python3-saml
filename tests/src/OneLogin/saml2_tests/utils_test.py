@@ -697,6 +697,118 @@ class OneLogin_Saml2_Utils_Test(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "(1, 'failed to decrypt')"):
             OneLogin_Saml2_Utils.decrypt_element(encrypted_node, key, inplace=True)
 
+    def testDecryptElementUnsupportedConstructs(self):
+        """
+        Tests the decrypt_element method of the OneLogin_Saml2_Utils
+        Case: CipherReference, DerivedKey, and RetrievalMethod or
+              KeyInfoReference with transforms or with a URI that is not a
+              same-document reference, are rejected before the decryption
+        """
+        settings = OneLogin_Saml2_Settings(self.loadSettingsJSON())
+        key = settings.get_sp_key()
+        nsmap = OneLogin_Saml2_Constants.NSMAP
+        ns_ds = OneLogin_Saml2_Constants.NS_DS
+        ns_xenc = OneLogin_Saml2_Constants.NS_XENC
+        xml_nameid_enc = b64decode(self.file_contents(join(self.data_path, "responses", "response_encrypted_nameid.xml.base64")))
+        encrypted_data_xpath = "//saml:EncryptedID/xenc:EncryptedData"
+
+        def load():
+            dom = fromstring(xml_nameid_enc, forbid_dtd=True)
+            return dom, dom.xpath(encrypted_data_xpath, namespaces=nsmap)[0]
+
+        def assert_rejected(encrypted_data, code, inplace=True):
+            with self.assertRaises(OneLogin_Saml2_ValidationError) as context:
+                OneLogin_Saml2_Utils.decrypt_element(encrypted_data, key, inplace=inplace)
+            self.assertEqual(code, context.exception.code)
+
+        # The encrypted value in a CipherReference instead of a CipherValue
+        dom, encrypted_data = load()
+        cipher_data = encrypted_data.xpath("./xenc:CipherData", namespaces=nsmap)[0]
+        cipher_data.remove(cipher_data[0])
+        etree.SubElement(cipher_data, "{%s}CipherReference" % ns_xenc, URI="")
+        assert_rejected(encrypted_data, OneLogin_Saml2_ValidationError.UNSUPPORTED_CIPHER_REFERENCE)
+        assert_rejected(encrypted_data, OneLogin_Saml2_ValidationError.UNSUPPORTED_CIPHER_REFERENCE, inplace=False)
+        assert_rejected(etree.tostring(encrypted_data), OneLogin_Saml2_ValidationError.UNSUPPORTED_CIPHER_REFERENCE)
+
+        # The encrypted key in a CipherReference
+        dom, encrypted_data = load()
+        cipher_data = encrypted_data.xpath("./ds:KeyInfo/xenc:EncryptedKey/xenc:CipherData", namespaces=nsmap)[0]
+        cipher_data.remove(cipher_data[0])
+        etree.SubElement(cipher_data, "{%s}CipherReference" % ns_xenc, URI="")
+        assert_rejected(encrypted_data, OneLogin_Saml2_ValidationError.UNSUPPORTED_CIPHER_REFERENCE)
+
+        # A CipherReference in another element of the document, where a
+        # RetrievalMethod could point to
+        dom, encrypted_data = load()
+        other_key = etree.SubElement(dom, "{%s}EncryptedKey" % ns_xenc, Id="other")
+        etree.SubElement(etree.SubElement(other_key, "{%s}CipherData" % ns_xenc), "{%s}CipherReference" % ns_xenc, URI="")
+        assert_rejected(encrypted_data, OneLogin_Saml2_ValidationError.UNSUPPORTED_CIPHER_REFERENCE)
+        # The copy of the element is a document on its own, the other element is not part of it
+        decrypted_nameid = OneLogin_Saml2_Utils.decrypt_element(encrypted_data, key, inplace=False)
+        self.assertEqual("2de11defd199f8d5bb63f9b7deb265ba5c675c10", decrypted_nameid.text)
+
+        # RetrievalMethod with transforms
+        dom, encrypted_data = load()
+        key_info = encrypted_data.xpath("./ds:KeyInfo", namespaces=nsmap)[0]
+        retrieval_method = etree.Element("{%s}RetrievalMethod" % ns_ds, Type="http://www.w3.org/2001/04/xmlenc#EncryptedKey", URI="#other")
+        transforms = etree.SubElement(retrieval_method, "{%s}Transforms" % ns_ds)
+        etree.SubElement(transforms, "{%s}Transform" % ns_ds, Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#")
+        key_info.insert(0, retrieval_method)
+        assert_rejected(encrypted_data, OneLogin_Saml2_ValidationError.UNSUPPORTED_RETRIEVAL_METHOD)
+
+        # RetrievalMethod whose URI is not a same-document reference
+        for uri in (None, "", "#", "#xpointer(/)", "file:///etc/hostname", "https://example.com/key.xml"):
+            dom, encrypted_data = load()
+            key_info = encrypted_data.xpath("./ds:KeyInfo", namespaces=nsmap)[0]
+            retrieval_method = etree.Element("{%s}RetrievalMethod" % ns_ds, Type="http://www.w3.org/2001/04/xmlenc#EncryptedKey")
+            if uri is not None:
+                retrieval_method.set("URI", uri)
+            key_info.insert(0, retrieval_method)
+            assert_rejected(encrypted_data, OneLogin_Saml2_ValidationError.UNSUPPORTED_RETRIEVAL_METHOD)
+
+        # KeyInfoReference whose URI is not a same-document reference
+        ns_ds11 = OneLogin_Saml2_Constants.NS_DS11
+        for uri in (None, "", "#", "#xpointer(/)", "file:///etc/hostname", "https://example.com/key.xml"):
+            dom, encrypted_data = load()
+            key_info = encrypted_data.xpath("./ds:KeyInfo", namespaces=nsmap)[0]
+            key_info_reference = etree.Element("{%s}KeyInfoReference" % ns_ds11)
+            if uri is not None:
+                key_info_reference.set("URI", uri)
+            key_info.insert(0, key_info_reference)
+            with self.assertRaisesRegex(OneLogin_Saml2_ValidationError, "Unsupported KeyInfoReference found") as context:
+                OneLogin_Saml2_Utils.decrypt_element(encrypted_data, key, inplace=True)
+            self.assertEqual(OneLogin_Saml2_ValidationError.UNSUPPORTED_RETRIEVAL_METHOD, context.exception.code)
+
+        # A KeyInfoReference that points to a KeyInfo of the document passes the check
+        dom, encrypted_data = load()
+        key_info = encrypted_data.xpath("./ds:KeyInfo", namespaces=nsmap)[0]
+        key_info.insert(0, etree.Element("{%s}KeyInfoReference" % ns_ds11, URI="#other"))
+        OneLogin_Saml2_Utils._check_encrypted_data(encrypted_data)
+
+        # A key derived from a password, in the element or in another one of the document
+        ns_xenc11 = OneLogin_Saml2_Constants.NS_XENC11
+        dom, encrypted_data = load()
+        key_info = encrypted_data.xpath("./ds:KeyInfo", namespaces=nsmap)[0]
+        key_info.insert(0, etree.Element("{%s}DerivedKey" % ns_xenc11))
+        assert_rejected(encrypted_data, OneLogin_Saml2_ValidationError.UNSUPPORTED_DERIVED_KEY)
+        assert_rejected(encrypted_data, OneLogin_Saml2_ValidationError.UNSUPPORTED_DERIVED_KEY, inplace=False)
+
+        dom, encrypted_data = load()
+        etree.SubElement(etree.SubElement(dom, "{%s}KeyInfo" % ns_ds, Id="other"), "{%s}DerivedKey" % ns_xenc11)
+        assert_rejected(encrypted_data, OneLogin_Saml2_ValidationError.UNSUPPORTED_DERIVED_KEY)
+
+        # A RetrievalMethod that points to an EncryptedKey of the document passes the check
+        dom, encrypted_data = load()
+        key_info = encrypted_data.xpath("./ds:KeyInfo", namespaces=nsmap)[0]
+        key_info.insert(0, etree.Element("{%s}RetrievalMethod" % ns_ds, Type="http://www.w3.org/2001/04/xmlenc#EncryptedKey", URI="#other"))
+        OneLogin_Saml2_Utils._check_encrypted_data(encrypted_data)
+
+        # And so does the unmodified element
+        dom, encrypted_data = load()
+        OneLogin_Saml2_Utils._check_encrypted_data(encrypted_data)
+        decrypted_nameid = OneLogin_Saml2_Utils.decrypt_element(encrypted_data, key, inplace=True)
+        self.assertEqual("2de11defd199f8d5bb63f9b7deb265ba5c675c10", decrypted_nameid.text)
+
     def testAddSign(self):
         """
         Tests the add_sign method of the OneLogin_Saml2_Utils

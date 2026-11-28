@@ -41,6 +41,8 @@ jobs:
         pip install -U setuptools
         sudo apt-get update -qq
         sudo apt-get install -qq swig libxml2-dev libxmlsec1-dev
+        # Python 3.7 wheels of lxml and xmlsec bundle different libxml2 versions; build both against the system one
+        if [ "${{ matrix.python-version }}" = "3.7" ]; then export PIP_NO_BINARY="lxml,xmlsec"; fi
         make install-req
         make install-test
     - name: Test

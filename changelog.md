@@ -7,6 +7,7 @@
 - [#449](https://github.com/SAML-Toolkits/python3-saml/pull/449) Add `follow_redirects` parameter to `get_metadata` and `parse_remote` of `OneLogin_Saml2_IdPMetadataParser`. When it is `False`, a redirection is not followed when the metadata is retrieved and an `HTTPError` is raised instead. Redirections are followed by default, as before.
 - Fix the `timeout` parameter of `parse_remote`: it was passed to `get_metadata` as `cafile`, so any call with a timeout failed with a `TypeError`.
 - Fix `get_metadata` and `parse_remote` on Python 3.13, where they always failed with a `TypeError`: `urlopen` no longer accepts the `cafile` and `capath` parameters. The SSL context is now built by the toolkit, which works on every supported Python version and no longer raises a `DeprecationWarning` on the previous ones.
+- Add Python 3.13 to the supported versions and to the CI.
 
 ### 1.16.0 (Oct 9, 2023)
 - [#364](https://github.com/SAML-Toolkits/python3-saml/commit/d1bfaeb17a786735827b8252b91deafde29dabd8) Improve get_metadata method from Parser, allowing to set headers

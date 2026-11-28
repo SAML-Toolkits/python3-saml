@@ -1,5 +1,7 @@
 # python3-saml changelog
-### Unreleased
+
+### 1.17.0 (unreleased)
+
 - [#447](https://github.com/SAML-Toolkits/python3-saml/issues/447) Security: Fix unauthenticated denial of service on signature validation. A signature could declare an XSLT (or XPath) transform that libxmlsec1 executed before verifying the signature. Now only the enveloped signature and the canonicalization transforms are accepted on a `ds:Transform` and on the `ds:CanonicalizationMethod`. Signature and digest algorithms are accepted as before.
 - Security: Signatures are rejected when a `ds:Reference` is not a same-document reference (`URI="#id"` or empty). References to local files, to remote resources and XPointer expressions are no longer resolved.
 - Security: Before decrypting, reject `xenc:CipherReference`, `xenc11:DerivedKey`, and `ds:RetrievalMethod` or `dsig11:KeyInfoReference` with transforms or with a URI that is not a same-document reference.
@@ -8,6 +10,17 @@
 - Fix the `timeout` parameter of `parse_remote`: it was passed to `get_metadata` as `cafile`, so any call with a timeout failed with a `TypeError`.
 - Fix `get_metadata` and `parse_remote` on Python 3.13, where they always failed with a `TypeError`: `urlopen` no longer accepts the `cafile` and `capath` parameters. The SSL context is now built by the toolkit, which works on every supported Python version and no longer raises a `DeprecationWarning` on the previous ones.
 - Add Python 3.13 to the supported versions and to the CI.
+- [#395](https://github.com/SAML-Toolkits/python3-saml/pull/395) Allow custom filenames for the certificates and key loaded from the certs folder, with the `sp.cert_filename`, `sp.key_filename` and `idp.cert_filename` settings (defaults `sp.crt`, `sp.key` and `idp.crt`) and the `set_sp_cert_filename`, `set_sp_key_filename` and `set_idp_cert_filename` methods of `OneLogin_Saml2_Settings`.
+- [#415](https://github.com/SAML-Toolkits/python3-saml/pull/415) Add `cafile` and `capath` parameters to `get_metadata` of `OneLogin_Saml2_IdPMetadataParser`, to validate the certificate of the metadata URL against a private CA. They are placed before `timeout`, so calls that pass `timeout` as a positional argument must now pass it by keyword.
+- [#385](https://github.com/SAML-Toolkits/python3-saml/pull/385) Apply the allowed clock drift also to `NotBefore` and `NotOnOrAfter` of `SubjectConfirmationData` and to `SessionNotOnOrAfter` of `AuthnStatement`.
+- [#420](https://github.com/SAML-Toolkits/python3-saml/pull/420) Replace `datetime.utcnow` and `datetime.utcfromtimestamp`, deprecated since Python 3.12, with timezone-aware datetimes.
+- [#398](https://github.com/SAML-Toolkits/python3-saml/pull/398) [#408](https://github.com/SAML-Toolkits/python3-saml/pull/408) [#412](https://github.com/SAML-Toolkits/python3-saml/pull/412) Drop support for Python 2.7, 3.5 and 3.6. Python 3.7 or later is now required.
+- [#408](https://github.com/SAML-Toolkits/python3-saml/pull/408) Switch the packaging to `pyproject.toml` with setuptools. Remove `setup.py`, `setup.cfg`, the Poetry configuration and Travis CI, and run black in the CI.
+- [#412](https://github.com/SAML-Toolkits/python3-saml/pull/412) Fix tests that failed due to expired payloads and unavailable remote IdPs, and remove the `freezegun` test dependency. Update the Django (4.1.13) and Tornado (6.4.1) demo dependencies.
+- [#421](https://github.com/SAML-Toolkits/python3-saml/pull/421) Skip the coveralls CI job when its secrets are not available, as in pull requests from forks.
+- [#451](https://github.com/SAML-Toolkits/python3-saml/pull/451) Build lxml and xmlsec from source in the Python 3.7 CI job, to avoid a libxml2 version mismatch.
+- Fix typos in the README and the documentation.
+>>>>>>> Stashed changes
 
 ### 1.16.0 (Oct 9, 2023)
 - [#364](https://github.com/SAML-Toolkits/python3-saml/commit/d1bfaeb17a786735827b8252b91deafde29dabd8) Improve get_metadata method from Parser, allowing to set headers

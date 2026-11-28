@@ -115,7 +115,7 @@ class OneLogin_Saml2_IdPMetadataParser(object):
         :returns: settings dict with extracted data
         :rtype: dict
         """
-        idp_metadata = cls.get_metadata(url, validate_cert, timeout, headers=kwargs.pop("headers", None), follow_redirects=follow_redirects)
+        idp_metadata = cls.get_metadata(url, validate_cert, timeout=timeout, headers=kwargs.pop("headers", None), follow_redirects=follow_redirects)
         return cls.parse(idp_metadata, entity_id=entity_id, **kwargs)
 
     @classmethod

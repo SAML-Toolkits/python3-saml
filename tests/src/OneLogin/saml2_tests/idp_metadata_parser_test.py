@@ -4,14 +4,80 @@ from io import BytesIO
 from urllib.error import URLError, HTTPError
 
 from copy import deepcopy
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from os.path import dirname, join, exists
 from lxml.etree import XMLSyntaxError
+import socket
+import ssl
+import threading
+import time
 from unittest.mock import patch
 import unittest
 
 from onelogin.saml2.idp_metadata_parser import OneLogin_Saml2_IdPMetadataParser
 from onelogin.saml2.constants import OneLogin_Saml2_Constants
+
+
+class LocalMetadataServer(object):
+    """
+    HTTP server, or HTTPS if a certificate is provided, that listens on a
+    free port of 127.0.0.1 while used as a context manager. It serves:
+
+     - /metadata: the metadata XML
+     - /redirect/<code>: a redirection to /metadata with that status code
+     - /slow: the metadata XML, but not before the server is stopped
+
+    The path and the headers of each request received are kept on requests.
+    """
+
+    def __init__(self, metadata, certfile=None, keyfile=None):
+        self.metadata = metadata
+        self.certfile = certfile
+        self.keyfile = keyfile
+        self.requests = []
+        self.stopping = threading.Event()
+
+    def __enter__(self):
+        local_server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                local_server.requests.append((self.path, dict(self.headers)))
+                if self.path.startswith("/redirect/"):
+                    self.send_response(int(self.path.split("/")[2]))
+                    self.send_header("Location", "/metadata")
+                    self.end_headers()
+                    return
+                if self.path == "/slow":
+                    local_server.stopping.wait(30)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/xml")
+                self.end_headers()
+                self.wfile.write(local_server.metadata)
+
+            def log_message(self, format, *args):
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        scheme = "http"
+        if self.certfile:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(self.certfile, self.keyfile)
+            self.httpd.socket = context.wrap_socket(self.httpd.socket, server_side=True)
+            scheme = "https"
+        self.url = "%s://127.0.0.1:%d" % (scheme, self.httpd.server_address[1])
+        threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        return self
+
+    def __exit__(self, *args):
+        self.stopping.set()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    @property
+    def requested_paths(self):
+        return [path for path, _ in self.requests]
 
 
 class OneLogin_Saml2_IdPMetadataParser_Test(unittest.TestCase):
@@ -82,6 +148,22 @@ class OneLogin_Saml2_IdPMetadataParser_Test(unittest.TestCase):
         error = exc.exception
         self.assertTrue(error.code == 302)
 
+    def testGetMetadataTimeout(self):
+        """
+        Tests the get_metadata method of the OneLogin_Saml2_IdPMetadataParser
+        Case: The timeout is applied, following redirections or not
+        """
+        metadata = self.file_contents(join(self.data_path, "metadata", "idp_metadata.xml")).encode("utf-8")
+
+        with LocalMetadataServer(metadata) as server:
+            for follow_redirects in (True, False):
+                self.assertEqual(metadata, OneLogin_Saml2_IdPMetadataParser.get_metadata(server.url + "/metadata", timeout=5, follow_redirects=follow_redirects))
+
+                start = time.time()
+                with self.assertRaises((socket.timeout, URLError)):
+                    OneLogin_Saml2_IdPMetadataParser.get_metadata(server.url + "/slow", timeout=0.5, follow_redirects=follow_redirects)
+                self.assertLess(time.time() - start, 5)
+
     def testParseRemote(self):
         """
         Tests the parse_remote method of the OneLogin_Saml2_IdPMetadataParser
@@ -122,6 +204,23 @@ class OneLogin_Saml2_IdPMetadataParser_Test(unittest.TestCase):
         self.assertEqual(data["idp"]["entityId"], "https://idp.testshib.org/idp/shibboleth")
         self.assertIsNotNone(data["idp"]["singleSignOnService"]["url"])
         self.assertIsNotNone(data["idp"]["x509cert"])
+
+    def testParseRemoteTimeout(self):
+        """
+        Tests the parse_remote method of the OneLogin_Saml2_IdPMetadataParser
+        Case: The timeout is applied when the metadata is retrieved
+        """
+        metadata = self.file_contents(join(self.data_path, "metadata", "idp_metadata.xml")).encode("utf-8")
+        expected = OneLogin_Saml2_IdPMetadataParser.parse(metadata)
+
+        with LocalMetadataServer(metadata) as server:
+            for follow_redirects in (True, False):
+                self.assertEqual(expected, OneLogin_Saml2_IdPMetadataParser.parse_remote(server.url + "/metadata", timeout=5, follow_redirects=follow_redirects))
+
+                start = time.time()
+                with self.assertRaises((socket.timeout, URLError)):
+                    OneLogin_Saml2_IdPMetadataParser.parse_remote(server.url + "/slow", timeout=0.5, follow_redirects=follow_redirects)
+                self.assertLess(time.time() - start, 5)
 
     def testParse(self):
         """

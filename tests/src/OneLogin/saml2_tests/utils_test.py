@@ -923,6 +923,17 @@ class OneLogin_Saml2_Utils_Test(unittest.TestCase):
         elem.insert(0, signature)
         return elem
 
+    def _unrestricted_signature_context(self):
+        """
+        Returns a signature context that has no restrictions. Since
+        libxmlsec1 1.3.13 only same-document References are enabled by
+        default, python-xmlsec 1.3.18 lets enable the rest.
+        """
+        dsig_ctx = xmlsec.SignatureContext()
+        if hasattr(dsig_ctx, "enabled_reference_uris"):
+            dsig_ctx.enabled_reference_uris = xmlsec.constants.TransformUriTypeAny
+        return dsig_ctx
+
     def _sign(self, elem, key):
         """
         Signs the ds:Signature built by _build_signature with a signature
@@ -930,7 +941,7 @@ class OneLogin_Saml2_Utils_Test(unittest.TestCase):
         installed libxmlsec1 does not support what the signature declares.
         """
         xmlsec.tree.add_ids(elem, ["ID"])
-        dsig_ctx = xmlsec.SignatureContext()
+        dsig_ctx = self._unrestricted_signature_context()
         dsig_ctx.key = xmlsec.Key.from_memory(key, xmlsec.KeyFormat.PEM, None)
         dsig_ctx.sign(elem.find("{%s}Signature" % OneLogin_Saml2_Constants.NS_DS))
         return etree.tostring(elem)
@@ -943,7 +954,7 @@ class OneLogin_Saml2_Utils_Test(unittest.TestCase):
         """
         elem = fromstring(xml, forbid_dtd=True)
         xmlsec.tree.add_ids(elem, ["ID"])
-        dsig_ctx = xmlsec.SignatureContext()
+        dsig_ctx = self._unrestricted_signature_context()
         dsig_ctx.key = xmlsec.Key.from_memory(cert, xmlsec.KeyFormat.CERT_PEM, None)
         dsig_ctx.verify(elem.find("{%s}Signature" % OneLogin_Saml2_Constants.NS_DS))
 
@@ -1077,6 +1088,75 @@ class OneLogin_Saml2_Utils_Test(unittest.TestCase):
         assert_rejected(etree.tostring(unsigned), "Signature validation failed")
         unsigned = self._build_signature(xml_authn, [enveloped, c14n], digest_method=XSLT_TRANSFORM)
         assert_rejected(etree.tostring(unsigned), "Signature validation failed")
+
+    def testValidateSignReferenceUri(self):
+        """
+        Tests the validate_sign method of the OneLogin_Saml2_Utils
+        Case: A signature whose Reference is not a same-document reference
+              (a local file, a remote resource, an XPointer expression) is
+              rejected, even when the signature is correct
+        """
+        self.assertTrue(OneLogin_Saml2_Utils._is_same_document_uri(None))
+        self.assertTrue(OneLogin_Saml2_Utils._is_same_document_uri(""))
+        self.assertTrue(OneLogin_Saml2_Utils._is_same_document_uri("#ONELOGIN_1e1d8d9e-0b6d-4f26-9e3a"))
+        self.assertTrue(OneLogin_Saml2_Utils._is_same_document_uri("#_abc.123"))
+        self.assertFalse(OneLogin_Saml2_Utils._is_same_document_uri("#"))
+        self.assertFalse(OneLogin_Saml2_Utils._is_same_document_uri("#xpointer(/)"))
+        self.assertFalse(OneLogin_Saml2_Utils._is_same_document_uri("#xpointer(id('abc'))"))
+        self.assertFalse(OneLogin_Saml2_Utils._is_same_document_uri("#xmlns(a=urn:a)xpointer(/a:b)"))
+        self.assertFalse(OneLogin_Saml2_Utils._is_same_document_uri("file:///etc/hostname"))
+        self.assertFalse(OneLogin_Saml2_Utils._is_same_document_uri("/etc/hostname"))
+        self.assertFalse(OneLogin_Saml2_Utils._is_same_document_uri("https://example.com/doc.xml"))
+        self.assertFalse(OneLogin_Saml2_Utils._is_same_document_uri("https://example.com/doc.xml#abc"))
+
+        settings = OneLogin_Saml2_Settings(self.loadSettingsJSON())
+        key = settings.get_sp_key()
+        cert = settings.get_sp_cert()
+        xpath = "/samlp:AuthnRequest/ds:Signature"
+        xml_authn = b64decode(self.file_contents(join(self.data_path, "requests", "authn_request.xml.base64")))
+        authn_id = fromstring(xml_authn, forbid_dtd=True).get("ID")
+        transforms = [(OneLogin_Saml2_Utils.ENVELOPED_SIGNATURE_TRANSFORM, None), (EXC_C14N, None)]
+        message = "Found a Reference whose URI is not a same-document reference"
+
+        # The whole document and the ID of the signed element are accepted
+        for uri in ("", "#" + authn_id):
+            signed = self._sign(self._build_signature(xml_authn, transforms, uri=uri), key)
+            self.assertTrue(OneLogin_Saml2_Utils.validate_sign(signed, cert, xpath=xpath, raise_exceptions=True))
+
+        # The remote resource is never signed here: libxmlsec1 would try to fetch it
+        local_file = join(self.data_path, "metadata", "idp_metadata.xml")
+        not_same_document_uris = [
+            ("file://" + local_file, [], True),
+            ("https://example.com/doc.xml", [], False),
+            ("#xpointer(id('%s'))" % authn_id, transforms, True),
+        ]
+        signed_uris = []
+        for uri, reference_transforms, sign in not_same_document_uris:
+            unsigned = self._build_signature(xml_authn, reference_transforms, uri=uri)
+            self.assertFalse(OneLogin_Saml2_Utils.validate_sign(etree.tostring(unsigned), cert, xpath=xpath))
+            with self.assertRaisesRegex(OneLogin_Saml2_ValidationError, message) as context:
+                OneLogin_Saml2_Utils.validate_sign(etree.tostring(unsigned), cert, xpath=xpath, raise_exceptions=True)
+            self.assertEqual(OneLogin_Saml2_ValidationError.INVALID_SIGNATURE, context.exception.code)
+
+            if not sign:
+                continue
+            try:
+                signed = self._sign(unsigned, key)
+            except xmlsec.Error:
+                # libxmlsec1 is not able to load what the URI points to
+                continue
+            signed_uris.append(uri)
+
+            # The signature is correct: only the check of the URI makes it fail
+            self._verify_without_restrictions(signed, cert)
+
+            self.assertFalse(OneLogin_Saml2_Utils.validate_sign(signed, cert, xpath=xpath))
+            with self.assertRaisesRegex(OneLogin_Saml2_ValidationError, message):
+                OneLogin_Saml2_Utils.validate_sign(signed, cert, xpath=xpath, raise_exceptions=True)
+            self.assertFalse(OneLogin_Saml2_Utils.validate_sign(signed, xpath=xpath, multicerts=[cert]))
+
+        # libxmlsec1 is able to resolve at least the XPointer expression
+        self.assertIn("#xpointer(id('%s'))" % authn_id, signed_uris)
 
     def testNormalizeUrl(self):
         base_url = "https://blah.com/path"

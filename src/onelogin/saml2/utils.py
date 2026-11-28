@@ -958,6 +958,15 @@ class OneLogin_Saml2_Utils(object):
 
         OneLogin_Saml2_Utils._check_signature_transforms(signature_node)
 
+        # libxmlsec1 loads what the URI of a Reference points to, a local file
+        # or a remote resource included (before 1.3.13), and evaluates
+        # XPointer expressions
+        for reference_node in OneLogin_Saml2_XML.query(signature_node, ".//ds:Reference"):
+            if not OneLogin_Saml2_Utils._is_same_document_uri(reference_node.get("URI")):
+                raise OneLogin_Saml2_ValidationError(
+                    "Signature validation failed. SAML Response rejected. Found a Reference whose URI is not a same-document reference", OneLogin_Saml2_ValidationError.INVALID_SIGNATURE
+                )
+
         if validatecert:
             manager = xmlsec.KeysManager()
             manager.load_cert_from_memory(cert, xmlsec.KeyFormat.CERT_PEM, xmlsec.KeyDataType.TRUSTED)
@@ -974,6 +983,24 @@ class OneLogin_Saml2_Utils(object):
             raise OneLogin_Saml2_ValidationError("Signature validation failed. SAML Response rejected. %s", OneLogin_Saml2_ValidationError.INVALID_SIGNATURE, str(err))
 
         return True
+
+    @staticmethod
+    def _is_same_document_uri(uri):
+        """
+        Checks that the URI of a Reference or a RetrievalMethod points to an
+        element of the same document by its ID ("#id"), or to the whole
+        document (missing or empty URI). URIs of local files, of remote
+        resources and XPointer expressions ("#xpointer(...)") are not.
+
+        :param uri: The value of the URI attribute, None if missing
+        :type: string
+
+        :returns: True if it is a same-document reference
+        :rtype: bool
+        """
+        if not uri:
+            return True
+        return uri.startswith("#") and len(uri) > 1 and "(" not in uri
 
     @staticmethod
     def _check_signature_transforms(signature_node):

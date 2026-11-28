@@ -42,6 +42,10 @@ class OneLogin_Saml2_IdPMetadataParser(object):
         :param validate_cert: If the url uses https schema, that flag enables or not the verification of the associated certificate.
         :type validate_cert: bool
 
+        :param cafile: Path of a file with the CA certificates (PEM) to trust, instead of the default ones of the system
+        :type cafile: string
+        :param capath: Path of a directory with the CA certificates (PEM) to trust, instead of the default ones of the system
+        :type capath: string
         :param timeout: Timeout in seconds to wait for metadata response
         :type timeout: int
         :param headers: Extra headers to send in the request
@@ -62,19 +66,29 @@ class OneLogin_Saml2_IdPMetadataParser(object):
             ctx = ssl.create_default_context()
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
+        elif cafile or capath:
+            # urlopen had the cafile and capath parameters, deprecated since
+            # Python 3.6, until they were removed in Python 3.13. This is the
+            # context that it built with them.
+            ctx = ssl.create_default_context(cafile=cafile, capath=capath)
+            if ssl.HAS_ALPN:
+                ctx.set_alpn_protocols(["http/1.1"])
 
+        # When there is no context, the default one of Python is used, which
+        # validates the certificate with the CA certificates of the system
         request = Request(url, headers=headers or {})
         if follow_redirects:
-            response = urlopen(request, timeout=timeout, cafile=cafile, capath=capath, context=ctx)
+            response = urlopen(request, timeout=timeout, context=ctx)
         else:
 
             class NoRedirect(HTTPRedirectHandler):
                 def redirect_request(self, req, fp, code, msg, headers, newurl):
                     pass
 
-            if ctx is None:
-                ctx = ssl.create_default_context(cafile=cafile, capath=capath)
-            no_redirect_opener = build_opener(NoRedirect, HTTPSHandler(context=ctx))
+            handlers = [NoRedirect]
+            if ctx is not None:
+                handlers.append(HTTPSHandler(context=ctx))
+            no_redirect_opener = build_opener(*handlers)
             response = no_redirect_opener.open(request, timeout=timeout)
         xml = response.read()
 

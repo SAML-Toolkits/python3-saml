@@ -8,13 +8,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from os.path import dirname, join, exists
 from lxml.etree import XMLSyntaxError
+import shutil
 import socket
 import ssl
 import sys
+import tempfile
 import threading
 import time
 from unittest.mock import patch
 import unittest
+import warnings
 
 from onelogin.saml2.idp_metadata_parser import OneLogin_Saml2_IdPMetadataParser
 from onelogin.saml2.constants import OneLogin_Saml2_Constants
@@ -211,6 +214,14 @@ class OneLogin_Saml2_IdPMetadataParser_Test(unittest.TestCase):
         server_key = join(self.data_path, "misc", "localhost.key")
         other_cert = join(self.data_path, "customPath", "certs", "sp.crt")
 
+        # A capath is a directory where each certificate is named after the
+        # hash of its subject (openssl x509 -noout -subject_hash -in localhost.crt)
+        ca_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, ca_dir)
+        shutil.copy(server_cert, join(ca_dir, "653a871b.0"))
+        empty_ca_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, empty_ca_dir)
+
         with LocalMetadataServer(metadata, certfile=server_cert, keyfile=server_key) as server:
             url = server.url + "/metadata"
             for follow_redirects in (True, False):
@@ -225,8 +236,19 @@ class OneLogin_Saml2_IdPMetadataParser_Test(unittest.TestCase):
                     OneLogin_Saml2_IdPMetadataParser.get_metadata(url, cafile=other_cert, follow_redirects=follow_redirects)
                 self.assertEqual([], server.requested_paths)
 
-                # It is trusted when provided as cafile
-                self.assertEqual(metadata, OneLogin_Saml2_IdPMetadataParser.get_metadata(url, cafile=server_cert, follow_redirects=follow_redirects))
+                # It is trusted when provided as cafile, or when it is in the
+                # directory provided as capath. urlopen is not given the cafile
+                # and capath parameters, that it deprecated and that Python 3.13 removed
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", DeprecationWarning)
+                    self.assertEqual(metadata, OneLogin_Saml2_IdPMetadataParser.get_metadata(url, cafile=server_cert, follow_redirects=follow_redirects))
+                    self.assertEqual(metadata, OneLogin_Saml2_IdPMetadataParser.get_metadata(url, capath=ca_dir, follow_redirects=follow_redirects))
+
+                # A directory without the certificate does not make it trusted
+                del server.requests[:]
+                with self.assertRaises(URLError):
+                    OneLogin_Saml2_IdPMetadataParser.get_metadata(url, capath=empty_ca_dir, follow_redirects=follow_redirects)
+                self.assertEqual([], server.requested_paths)
 
                 # And it is not validated if validate_cert is False
                 self.assertEqual(metadata, OneLogin_Saml2_IdPMetadataParser.get_metadata(url, validate_cert=False, follow_redirects=follow_redirects))

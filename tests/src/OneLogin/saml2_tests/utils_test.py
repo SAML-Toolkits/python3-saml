@@ -8,12 +8,18 @@ from os.path import dirname, join, exists
 import unittest
 import sys
 from xml.dom.minidom import parseString
+import xmlsec
 
 from onelogin.saml2 import compat
 from onelogin.saml2.constants import OneLogin_Saml2_Constants
+from onelogin.saml2.errors import OneLogin_Saml2_ValidationError
 from onelogin.saml2.settings import OneLogin_Saml2_Settings
 from onelogin.saml2.utils import OneLogin_Saml2_Utils
 from onelogin.saml2.xmlparser import fromstring
+
+
+EXC_C14N = "http://www.w3.org/2001/10/xml-exc-c14n#"
+XSLT_TRANSFORM = "http://www.w3.org/TR/1999/REC-xslt-19991116"
 
 
 class OneLogin_Saml2_Utils_Test(unittest.TestCase):
@@ -886,6 +892,191 @@ class OneLogin_Saml2_Utils_Test(unittest.TestCase):
         # Signature Wrapping attack
         wrapping_attack1 = b64decode(self.file_contents(join(self.data_path, "responses", "invalids", "signature_wrapping_attack.xml.base64")))
         self.assertFalse(OneLogin_Saml2_Utils.validate_sign(wrapping_attack1, cert))
+
+    def _build_signature(self, xml, reference_transforms, c14n_method=EXC_C14N, sign_method=OneLogin_Saml2_Constants.RSA_SHA256, digest_method=OneLogin_Saml2_Constants.SHA256, uri=None):
+        """
+        Adds to the root element of the xml a ds:Signature, not signed yet,
+        that declares exactly the provided algorithms (as URIs), something
+        add_sign does not allow. Each item of reference_transforms is a
+        tuple with the algorithm of a ds:Transform and the child element it
+        requires (or None). The Reference points to the ID of the root
+        element unless a uri is provided.
+        """
+        elem = fromstring(xml, forbid_dtd=True)
+        if uri is None:
+            uri = "#" + elem.get("ID")
+        ds = "{%s}" % OneLogin_Saml2_Constants.NS_DS
+        signature = etree.Element(ds + "Signature", nsmap={"ds": OneLogin_Saml2_Constants.NS_DS})
+        signed_info = etree.SubElement(signature, ds + "SignedInfo")
+        etree.SubElement(signed_info, ds + "CanonicalizationMethod", Algorithm=c14n_method)
+        etree.SubElement(signed_info, ds + "SignatureMethod", Algorithm=sign_method)
+        reference = etree.SubElement(signed_info, ds + "Reference", URI=uri)
+        if reference_transforms:
+            transforms = etree.SubElement(reference, ds + "Transforms")
+            for algorithm, child in reference_transforms:
+                transform = etree.SubElement(transforms, ds + "Transform", Algorithm=algorithm)
+                if child is not None:
+                    transform.append(child)
+        etree.SubElement(reference, ds + "DigestMethod", Algorithm=digest_method)
+        etree.SubElement(reference, ds + "DigestValue")
+        etree.SubElement(signature, ds + "SignatureValue")
+        elem.insert(0, signature)
+        return elem
+
+    def _sign(self, elem, key):
+        """
+        Signs the ds:Signature built by _build_signature with a signature
+        context that has no restrictions. Raises xmlsec.Error if the
+        installed libxmlsec1 does not support what the signature declares.
+        """
+        xmlsec.tree.add_ids(elem, ["ID"])
+        dsig_ctx = xmlsec.SignatureContext()
+        dsig_ctx.key = xmlsec.Key.from_memory(key, xmlsec.KeyFormat.PEM, None)
+        dsig_ctx.sign(elem.find("{%s}Signature" % OneLogin_Saml2_Constants.NS_DS))
+        return etree.tostring(elem)
+
+    def _verify_without_restrictions(self, xml, cert):
+        """
+        Verifies the signature of the root element with a signature context
+        that has no restrictions, with none of the checks that
+        validate_node_sign does before. Raises if the signature is invalid.
+        """
+        elem = fromstring(xml, forbid_dtd=True)
+        xmlsec.tree.add_ids(elem, ["ID"])
+        dsig_ctx = xmlsec.SignatureContext()
+        dsig_ctx.key = xmlsec.Key.from_memory(cert, xmlsec.KeyFormat.CERT_PEM, None)
+        dsig_ctx.verify(elem.find("{%s}Signature" % OneLogin_Saml2_Constants.NS_DS))
+
+    def testValidateSignAllowedAlgorithms(self):
+        """
+        Tests the validate_sign method of the OneLogin_Saml2_Utils
+        Case: The check of the transforms does not reject the algorithms
+              that a SAML signature may use
+        """
+        settings = OneLogin_Saml2_Settings(self.loadSettingsJSON())
+        key = settings.get_sp_key()
+        cert = settings.get_sp_cert()
+        xpath = "/samlp:AuthnRequest/ds:Signature"
+        xml_authn = b64decode(self.file_contents(join(self.data_path, "requests", "authn_request.xml.base64")))
+        enveloped = (OneLogin_Saml2_Utils.ENVELOPED_SIGNATURE_TRANSFORM, None)
+
+        sign_algorithms = [OneLogin_Saml2_Constants.RSA_SHA1, OneLogin_Saml2_Constants.RSA_SHA256, OneLogin_Saml2_Constants.RSA_SHA384, OneLogin_Saml2_Constants.RSA_SHA512]
+        digest_algorithms = [OneLogin_Saml2_Constants.SHA1, OneLogin_Saml2_Constants.SHA256, OneLogin_Saml2_Constants.SHA384, OneLogin_Saml2_Constants.SHA512]
+        for sign_algorithm in sign_algorithms:
+            for digest_algorithm in digest_algorithms:
+                signed = OneLogin_Saml2_Utils.add_sign(xml_authn, key, cert, False, sign_algorithm, digest_algorithm)
+                self.assertIn(sign_algorithm, compat.to_string(signed))
+                self.assertIn(digest_algorithm, compat.to_string(signed))
+                self.assertTrue(OneLogin_Saml2_Utils.validate_sign(signed, cert, xpath=xpath, raise_exceptions=True))
+
+        # Each canonicalization, as Reference transform and as CanonicalizationMethod
+        for c14n_method in OneLogin_Saml2_Utils.ALLOWED_C14N_METHODS:
+            signed = self._sign(self._build_signature(xml_authn, [enveloped, (c14n_method, None)], c14n_method=c14n_method), key)
+            self.assertTrue(OneLogin_Saml2_Utils.validate_sign(signed, cert, xpath=xpath, raise_exceptions=True))
+
+        # Only the enveloped transform, the canonicalization is implicit
+        signed = self._sign(self._build_signature(xml_authn, [enveloped]), key)
+        self.assertTrue(OneLogin_Saml2_Utils.validate_sign(signed, cert, xpath=xpath, raise_exceptions=True))
+
+        # Signature and digest algorithms for which python-xmlsec has no
+        # constant (RSASSA-PSS, SHA-3...) are accepted when the installed
+        # libxmlsec1 supports them
+        xmldsig_more_2001 = "http://www.w3.org/2001/04/xmldsig-more#"
+        xmldsig_more_2007 = "http://www.w3.org/2007/05/xmldsig-more#"
+        other_algorithms = [
+            (xmldsig_more_2007 + "sha256-rsa-MGF1", OneLogin_Saml2_Constants.SHA256),
+            (xmldsig_more_2007 + "sha384-rsa-MGF1", OneLogin_Saml2_Constants.SHA384),
+            (xmldsig_more_2007 + "sha3-256-rsa-MGF1", xmldsig_more_2007 + "sha3-256"),
+            (OneLogin_Saml2_Constants.RSA_SHA256, xmldsig_more_2007 + "sha3-256"),
+            (OneLogin_Saml2_Constants.RSA_SHA256, xmldsig_more_2007 + "sha3-384"),
+            (xmldsig_more_2001 + "rsa-sha224", xmldsig_more_2001 + "sha224"),
+        ]
+        for sign_algorithm, digest_algorithm in other_algorithms:
+            unsigned = self._build_signature(xml_authn, [enveloped, (EXC_C14N, None)], sign_method=sign_algorithm, digest_method=digest_algorithm)
+            try:
+                signed = self._sign(unsigned, key)
+            except xmlsec.Error:
+                # Not supported by the installed libxmlsec1
+                continue
+            self.assertTrue(OneLogin_Saml2_Utils.validate_sign(signed, cert, xpath=xpath, raise_exceptions=True))
+
+    def testValidateSignDisallowedTransforms(self):
+        """
+        Tests the validate_sign method of the OneLogin_Saml2_Utils
+        Case: A signature that declares a transform other than the enveloped
+              signature and the canonicalization ones (XSLT, XPath...) is
+              rejected, even when the signature is correct
+        """
+        settings = OneLogin_Saml2_Settings(self.loadSettingsJSON())
+        key = settings.get_sp_key()
+        cert = settings.get_sp_cert()
+        xpath = "/samlp:AuthnRequest/ds:Signature"
+        xml_authn = b64decode(self.file_contents(join(self.data_path, "requests", "authn_request.xml.base64")))
+        ds = "{%s}" % OneLogin_Saml2_Constants.NS_DS
+        enveloped = (OneLogin_Saml2_Utils.ENVELOPED_SIGNATURE_TRANSFORM, None)
+        c14n = (EXC_C14N, None)
+
+        def assert_rejected(xml, message):
+            self.assertFalse(OneLogin_Saml2_Utils.validate_sign(xml, cert, xpath=xpath))
+            with self.assertRaisesRegex(OneLogin_Saml2_ValidationError, message) as context:
+                OneLogin_Saml2_Utils.validate_sign(xml, cert, xpath=xpath, raise_exceptions=True)
+            self.assertEqual(OneLogin_Saml2_ValidationError.INVALID_SIGNATURE, context.exception.code)
+            # The same check applies with a keys manager (validatecert) and when several certs are tried
+            self.assertFalse(OneLogin_Saml2_Utils.validate_sign(xml, cert, validatecert=True, xpath=xpath))
+            self.assertFalse(OneLogin_Saml2_Utils.validate_sign(xml, xpath=xpath, multicerts=[cert]))
+
+        # A stylesheet that copies its input without changes, and a filter that keeps every node
+        identity_stylesheet = (
+            '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+            '<xsl:template match="@*|node()"><xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy></xsl:template>'
+            "</xsl:stylesheet>"
+        )
+        xpath_filter = '<ds:XPath xmlns:ds="%s">true()</ds:XPath>' % OneLogin_Saml2_Constants.NS_DS
+        not_allowed = [
+            (XSLT_TRANSFORM, identity_stylesheet),
+            ("http://www.w3.org/TR/1999/REC-xpath-19991116", xpath_filter),
+            ("http://www.w3.org/2002/06/xmldsig-filter2", None),
+            ("http://www.w3.org/2001/04/xmldsig-more/xptr", None),
+            ("http://www.w3.org/2000/09/xmldsig#base64", None),
+            ("urn:example:unknown-transform", None),
+        ]
+        for algorithm, child in not_allowed:
+            if child is not None:
+                child = etree.fromstring(child)
+            unsigned = self._build_signature(xml_authn, [enveloped, (algorithm, child), c14n])
+            assert_rejected(etree.tostring(unsigned), "Found a Transform that is not allowed")
+
+            try:
+                signed = self._sign(unsigned, key)
+            except xmlsec.Error:
+                # The installed libxmlsec1 does not support the transform (it
+                # may be built without XSLT), or it needs a child element
+                continue
+            # The signature is correct: only the check of the transforms makes it fail
+            self._verify_without_restrictions(signed, cert)
+            assert_rejected(signed, "Found a Transform that is not allowed")
+
+        # A Transform without Algorithm
+        unsigned = self._build_signature(xml_authn, [enveloped, c14n])
+        del unsigned.find(".//" + ds + "Transform").attrib["Algorithm"]
+        assert_rejected(etree.tostring(unsigned), "Found a Transform that is not allowed")
+
+        # A Transform in the Reference of a Manifest
+        unsigned = self._build_signature(xml_authn, [enveloped, c14n])
+        manifest = etree.SubElement(etree.SubElement(unsigned.find(ds + "Signature"), ds + "Object"), ds + "Manifest")
+        transforms = etree.SubElement(etree.SubElement(manifest, ds + "Reference", URI="#" + unsigned.get("ID")), ds + "Transforms")
+        etree.SubElement(transforms, ds + "Transform", Algorithm=XSLT_TRANSFORM).append(etree.fromstring(identity_stylesheet))
+        assert_rejected(etree.tostring(unsigned), "Found a Transform that is not allowed")
+
+        # A transform as CanonicalizationMethod
+        unsigned = self._build_signature(xml_authn, [enveloped, c14n], c14n_method=XSLT_TRANSFORM)
+        assert_rejected(etree.tostring(unsigned), "Found a CanonicalizationMethod that is not allowed")
+
+        # A transform as SignatureMethod or DigestMethod is rejected by libxmlsec1
+        unsigned = self._build_signature(xml_authn, [enveloped, c14n], sign_method=XSLT_TRANSFORM)
+        assert_rejected(etree.tostring(unsigned), "Signature validation failed")
+        unsigned = self._build_signature(xml_authn, [enveloped, c14n], digest_method=XSLT_TRANSFORM)
+        assert_rejected(etree.tostring(unsigned), "Signature validation failed")
 
     def testNormalizeUrl(self):
         base_url = "https://blah.com/path"

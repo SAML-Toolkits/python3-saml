@@ -65,6 +65,22 @@ class OneLogin_Saml2_Utils(object):
     RESPONSE_SIGNATURE_XPATH = "/samlp:Response/ds:Signature"
     ASSERTION_SIGNATURE_XPATH = "/samlp:Response/saml:Assertion/ds:Signature"
 
+    # The only algorithms accepted on a <ds:Transform> and on the
+    # <ds:CanonicalizationMethod> of a signature that is validated.
+    # libxmlsec1 enables every transform it knows by default, including XSLT
+    # and XPath, which run content supplied by the sender before the
+    # signature is verified.
+    ENVELOPED_SIGNATURE_TRANSFORM = "http://www.w3.org/2000/09/xmldsig#enveloped-signature"
+    ALLOWED_C14N_METHODS = (
+        "http://www.w3.org/2001/10/xml-exc-c14n#",
+        "http://www.w3.org/2001/10/xml-exc-c14n#WithComments",
+        "http://www.w3.org/TR/2001/REC-xml-c14n-20010315",
+        "http://www.w3.org/TR/2001/REC-xml-c14n-20010315#WithComments",
+        "http://www.w3.org/2006/12/xml-c14n11",
+        "http://www.w3.org/2006/12/xml-c14n11#WithComments",
+    )
+    ALLOWED_REFERENCE_TRANSFORMS = (ENVELOPED_SIGNATURE_TRANSFORM,) + ALLOWED_C14N_METHODS
+
     TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
     TIME_FORMAT_2 = "%Y-%m-%dT%H:%M:%S.%fZ"
     TIME_FORMAT_WITH_FRAGMENT = re.compile(r"^(\d{4,4}-\d{2,2}-\d{2,2}T\d{2,2}:\d{2,2}:\d{2,2})(\.\d*)?Z?$")
@@ -940,6 +956,8 @@ class OneLogin_Saml2_Utils(object):
         #     if reference_elem[0].get('URI') == '':
         #         reference_elem[0].set('URI', '#%s' % signature_node.getparent().get('ID'))
 
+        OneLogin_Saml2_Utils._check_signature_transforms(signature_node)
+
         if validatecert:
             manager = xmlsec.KeysManager()
             manager.load_cert_from_memory(cert, xmlsec.KeyFormat.CERT_PEM, xmlsec.KeyDataType.TRUSTED)
@@ -956,6 +974,37 @@ class OneLogin_Saml2_Utils(object):
             raise OneLogin_Saml2_ValidationError("Signature validation failed. SAML Response rejected. %s", OneLogin_Saml2_ValidationError.INVALID_SIGNATURE, str(err))
 
         return True
+
+    @staticmethod
+    def _check_signature_transforms(signature_node):
+        """
+        Checks that a signature declares no other transforms than the
+        enveloped signature and the canonicalization ones, the only ones
+        that SAML needs.
+
+        Any other transform (XSLT, XPath, XPointer, base64...) would be
+        executed by libxmlsec1 before the signature is verified. They are
+        looked for in the whole signature, so the References of a Manifest
+        are covered as well.
+
+        The algorithms of <ds:SignatureMethod> and <ds:DigestMethod> are not
+        restricted here: libxmlsec1 accepts on them only signature and digest
+        algorithms, and the ones it supports depend on how it was built.
+
+        :param signature_node: The signature node
+        :type: Node
+
+        :raises: OneLogin_Saml2_ValidationError if a transform is not allowed
+        """
+        for transform_node in OneLogin_Saml2_XML.query(signature_node, ".//ds:Transform"):
+            if transform_node.get("Algorithm") not in OneLogin_Saml2_Utils.ALLOWED_REFERENCE_TRANSFORMS:
+                raise OneLogin_Saml2_ValidationError("Signature validation failed. SAML Response rejected. Found a Transform that is not allowed", OneLogin_Saml2_ValidationError.INVALID_SIGNATURE)
+
+        for c14n_method_node in OneLogin_Saml2_XML.query(signature_node, ".//ds:CanonicalizationMethod"):
+            if c14n_method_node.get("Algorithm") not in OneLogin_Saml2_Utils.ALLOWED_C14N_METHODS:
+                raise OneLogin_Saml2_ValidationError(
+                    "Signature validation failed. SAML Response rejected. Found a CanonicalizationMethod that is not allowed", OneLogin_Saml2_ValidationError.INVALID_SIGNATURE
+                )
 
     @staticmethod
     def sign_binary(msg, key, algorithm=xmlsec.Transform.RSA_SHA256, debug=False):

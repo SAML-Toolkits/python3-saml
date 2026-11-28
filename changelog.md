@@ -1,5 +1,9 @@
 # python3-saml changelog
 ### Unreleased
+- [#447](https://github.com/SAML-Toolkits/python3-saml/issues/447) Security: Fix unauthenticated denial of service on signature validation. A signature could declare an XSLT (or XPath) transform that libxmlsec1 executed before verifying the signature. Now only the enveloped signature and the canonicalization transforms are accepted on a `ds:Transform` and on the `ds:CanonicalizationMethod`. Signature and digest algorithms are accepted as before.
+- Security: Signatures are rejected when a `ds:Reference` is not a same-document reference (`URI="#id"` or empty). References to local files, to remote resources and XPointer expressions are no longer resolved.
+- Security: Before decrypting, reject `xenc:CipherReference`, `xenc11:DerivedKey`, and `ds:RetrievalMethod` or `dsig11:KeyInfoReference` with transforms or with a URI that is not a same-document reference.
+- Add `UNSUPPORTED_CIPHER_REFERENCE` and `UNSUPPORTED_DERIVED_KEY` error codes to `OneLogin_Saml2_ValidationError`.
 - [#449](https://github.com/SAML-Toolkits/python3-saml/pull/449) Add `follow_redirects` parameter to `get_metadata` and `parse_remote` of `OneLogin_Saml2_IdPMetadataParser`. When it is `False`, a redirection is not followed when the metadata is retrieved and an `HTTPError` is raised instead. Redirections are followed by default, as before.
 - Fix the `timeout` parameter of `parse_remote`: it was passed to `get_metadata` as `cafile`, so any call with a timeout failed with a `TypeError`.
 

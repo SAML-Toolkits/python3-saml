@@ -69,6 +69,25 @@ class OneLogin_Saml2_Response_Test(unittest.TestCase):
 
         self.assertIsInstance(response_enc, OneLogin_Saml2_Response)
 
+    def testConstructEncryptedAssertionWithCipherReference(self):
+        """
+        Tests the OneLogin_Saml2_Response Constructor.
+        Case: The EncryptedAssertion carries its value in a CipherReference
+              instead of a CipherValue, it is rejected before the decryption
+        """
+        settings = OneLogin_Saml2_Settings(self.loadSettingsJSON())
+        xml_enc = self.file_contents(join(self.data_path, "responses", "valid_encrypted_assertion.xml.base64"))
+        ns_xenc = "http://www.w3.org/2001/04/xmlenc#"
+        dom = etree.fromstring(b64decode(xml_enc))
+        cipher_data = dom.xpath("//saml:EncryptedAssertion/xenc:EncryptedData/xenc:CipherData", namespaces={"saml": "urn:oasis:names:tc:SAML:2.0:assertion", "xenc": ns_xenc})[0]
+        cipher_data.remove(cipher_data[0])
+        etree.SubElement(cipher_data, "{%s}CipherReference" % ns_xenc, URI="")
+        xml_cipher_reference = OneLogin_Saml2_Utils.b64encode(etree.tostring(dom))
+
+        with self.assertRaisesRegex(OneLogin_Saml2_ValidationError, "Unsupported CipherReference found") as context:
+            OneLogin_Saml2_Response(settings, xml_cipher_reference)
+        self.assertEqual(OneLogin_Saml2_ValidationError.UNSUPPORTED_CIPHER_REFERENCE, context.exception.code)
+
     def testGetXMLDocument(self):
         """
         Tests that we can retrieve the raw text of an encrypted XML response

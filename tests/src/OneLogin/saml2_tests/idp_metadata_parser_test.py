@@ -22,6 +22,7 @@ import warnings
 
 from onelogin.saml2.idp_metadata_parser import OneLogin_Saml2_IdPMetadataParser
 from onelogin.saml2.constants import OneLogin_Saml2_Constants
+from onelogin.saml2.settings import OneLogin_Saml2_Settings
 
 
 class LocalMetadataServer(object):
@@ -514,6 +515,28 @@ class OneLogin_Saml2_IdPMetadataParser_Test(unittest.TestCase):
         self.assertEqual(expected_settings6_7, settings6)
         self.assertEqual(expected_settings6_7, settings7)
 
+    def test_parse_slo_response_location(self):
+        """
+        Tests the parse method of the OneLogin_Saml2_IdPMetadataParser
+        Case: The SingleLogoutService has a ResponseLocation
+        """
+        xmldoc = self.file_contents(join(self.data_path, "metadata", "idp_metadata2.xml"))
+        location = 'Location="http://idp.example.com/logout"'
+        self.assertIn(location, xmldoc)
+
+        for response_location, expected in (
+            ("", "http://idp.example.com/logout"),
+            (' ResponseLocation=""', "http://idp.example.com/logout"),
+            (' ResponseLocation="http://idp.example.com/logout-return"', "http://idp.example.com/logout-return"),
+        ):
+            data = OneLogin_Saml2_IdPMetadataParser.parse(xmldoc.replace(location, location + response_location))
+            self.assertEqual("http://idp.example.com/logout", data["idp"]["singleLogoutService"]["url"])
+
+            settings_info = OneLogin_Saml2_IdPMetadataParser.merge_settings(self.loadSettingsJSON(), data)
+            settings = OneLogin_Saml2_Settings(settings_info)
+            self.assertEqual("http://idp.example.com/logout", settings.get_idp_slo_url())
+            self.assertEqual(expected, settings.get_idp_slo_response_url())
+
     def test_parse_with_entity_id(self):
         """
         Tests the parse method of the OneLogin_Saml2_IdPMetadataParser
@@ -535,6 +558,7 @@ class OneLogin_Saml2_IdPMetadataParser_Test(unittest.TestCase):
             "idp": {
                 "singleLogoutService": {
                     "url": "https://hello.example.com/access/saml/logout",
+                    "responseUrl": "https://hello.example.com/access/saml/logout",
                     "binding": "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"
                 },
                 "entityId": "https://foo.example.com/access/saml/idp.xml",
@@ -562,6 +586,7 @@ class OneLogin_Saml2_IdPMetadataParser_Test(unittest.TestCase):
             "idp": {
                 "singleLogoutService": {
                     "url": "https://hello.example.com/access/saml/logout",
+                    "responseUrl": "https://hello.example.com/access/saml/logout",
                     "binding": "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"
                 },
                 "entityId": "https://bar.example.com/access/saml/idp.xml",

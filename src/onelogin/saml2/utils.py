@@ -950,6 +950,23 @@ class OneLogin_Saml2_Utils(object):
 
         if len(signature_nodes) > 0:
             for signature_node in signature_nodes:
+                # An explicit Reference must cover the descriptor containing
+                # this signature. A missing or empty URI covers the document.
+                signed_element = signature_node.getparent()
+                signed_id = signed_element.get("ID")
+                for reference_node in OneLogin_Saml2_XML.query(signature_node, ".//ds:Reference"):
+                    uri = reference_node.get("URI")
+                    if not uri:
+                        continue
+                    if not signed_id or uri != "#" + signed_id:
+                        raise OneLogin_Saml2_ValidationError(
+                            "Metadata signature Reference does not cover the signed element. Metadata rejected", OneLogin_Saml2_ValidationError.INVALID_SIGNED_ELEMENT
+                        )
+                    if len(OneLogin_Saml2_XML.query(elem, "//*[@ID=$tagid]", None, signed_id)) != 1:
+                        raise OneLogin_Saml2_ValidationError(
+                            "Duplicated ID on signed metadata element. Metadata rejected", OneLogin_Saml2_ValidationError.DUPLICATED_ID_IN_SIGNED_ELEMENTS
+                        )
+
                 # Raises exception if invalid
                 OneLogin_Saml2_Utils.validate_node_sign(signature_node, elem, cert, fingerprint, fingerprintalg, validatecert, debug, raise_exceptions=True)
             return True
